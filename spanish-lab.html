@@ -487,14 +487,14 @@ $("addBtn").addEventListener("click", async ()=>{
     if(buf.sampleRate!==FS) s=await resample(s,buf.sampleRate,FS);
     let note="";
     if(s.length>MAXDUR*FS){ s=s.slice(0,MAXDUR*FS); note="（20秒を超えた部分は切り捨てました）"; }
-    let pk=0; for(const v of s) pk=Math.max(pk,Math.abs(v)); const g=pk>0?0.9/pk:1;
+    let pk=0; for(const v of s) pk=Math.max(pk,Math.abs(v)); if(pk<0.002){ msg.textContent="音が入っていません。マイクの選択と、通話アプリのミュートを確認して録り直してください / No se oye nada: revisá el micrófono"; $("addBtn").disabled=false; return; } const g=0.9/pk;
     const i16=new Int16Array(s.length); for(let i=0;i<s.length;i++) i16[i]=Math.max(-32768,Math.min(32767,Math.round(s[i]*g*32767)));
     const id=uid(), CH=60000; msg.textContent="保存中…";
     for(let i=0,k=0;i<i16.length;i+=CH,k++) await S.set(`takes/${id}/chunks/c${k}`,{i:k,d:toB64(i16.subarray(i,i+CH))});
     const sent=$("sentFree").value.trim()||PRESETS[+$("sentSel").value].t;
     const role=$("role").value;
     await S.set("takes/"+id,{role, voice:$("voice").value, sent, dur:i16.length/FS, by:myName||"", created:Date.now()});
-    const P=panels[role==="me"?0:1]; P.take=id; P.v=null; P.sel=null;
+    const P=panels[role==="me"?0:1]; P.take=id; P.v=null; P.sel=null; P.cur=null;
     $("file").value=""; clearRec(); $("sentFree").value=""; msg.textContent="追加しました"+note;
     pushPresence(); renderAll();
   }catch(e){ msg.textContent="読み込めませんでした："+(e?.message||e?.code||e)+"。別の形式（m4a / mp3 / wav）で試してください。"; }
@@ -510,18 +510,18 @@ $("recBtn").addEventListener("click",async()=>{
   if(recBusy) return; recBusy=true; const msg=$("upMsg"), b=$("recBtn"); let st=null;
   try{
     // processing off: noise suppression and auto gain distort the analysis
-    st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    audioMode("play-and-record"); st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
     stopPlay(); clearRec(); $("file").value="";
     const m=new MediaRecorder(st), parts=[], t0=performance.now();
     const tick=()=>{ const t=(performance.now()-t0)/1000; msg.textContent="録音中 / Grabando"+" "+t.toFixed(1)+" s / "+MAXDUR+" s"; if(t>=MAXDUR-0.2&&m.state!=="inactive") m.stop(); };
     const iv=setInterval(tick,100);
     m.ondataavailable=e=>{ if(e.data.size) parts.push(e.data); };
-    m.onstop=()=>{ clearInterval(iv); st.getTracks().forEach(t=>t.stop()); mr=null; b.textContent="● 録音する / Grabar"; b.classList.remove("pri"); $("addBtn").disabled=false;
+    m.onstop=()=>{ clearInterval(iv); st.getTracks().forEach(t=>t.stop()); audioMode("playback"); mr=null; b.textContent="● 録音する / Grabar"; b.classList.remove("pri"); $("addBtn").disabled=false;
       if(performance.now()-t0<700||!parts.length){ msg.textContent="短すぎます。もう一度録音してください / Muy corta, grabá de nuevo"; return; }
       const type=m.mimeType||"audio/webm"; recFile=new File(parts,"rec."+(/mp4/.test(type)?"m4a":/ogg/.test(type)?"ogg":"webm"),{type});
       recUrl=URL.createObjectURL(recFile); $("recPrev").src=recUrl; $("recPrev").hidden=false; msg.textContent="録音できました。聞いて確かめ、「分析する」を押してください / Escuchala y tocá «Analizar»"; };
     m.start(); mr=m; b.textContent="■ 録音を止める / Detener"; b.classList.add("pri"); $("addBtn").disabled=true;
-  }catch(e){ st?.getTracks().forEach(t=>t.stop()); msg.textContent="マイクを使えません。ブラウザの許可と、通話アプリがマイクを占有していないかを確認してください / No se puede usar el micrófono"; }
+  }catch(e){ st?.getTracks().forEach(t=>t.stop()); audioMode("playback"); msg.textContent="マイクを使えません。ブラウザの許可と、通話アプリがマイクを占有していないかを確認してください / No se puede usar el micrófono"; }
   recBusy=false;
 });
 
@@ -617,7 +617,7 @@ function renderTakeSelects(){
   for(const P of panels){
     const sel=$("ts"+P.k), rows=[...takes].sort((a,b)=>b.created-a.created);
     sel.innerHTML=`<option value="">— 録音を選ぶ —</option>`+rows.map(t=>{ const d=new Date(t.created); return `<option value="${esc(t.id)}">${t.role==="me"?"自分":"講師"} · ${esc(String(t.sent||"").slice(0,26))} · ${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,"0")}:${String(d.getMinutes()).padStart(2,"0")}${t.by?" · "+esc(t.by):""}</option>`; }).join("");
-    if(P.take && !takeById(P.take)){ P.take=null; P.v=null; P.sel=null; }
+    if(P.take && !takeById(P.take)){ P.take=null; P.v=null; P.sel=null; P.cur=null; }
     if(!P.take){ const d=rows.find(t=>t.role===P.role); if(d) P.take=d.id; }
     sel.value=P.take||"";
     $("st"+P.k).textContent=takeById(P.take)?.sent||"";
@@ -654,7 +654,7 @@ for(const P of panels){
     drag=null; drawPanel(P); pushPresence();
   });
   $("ts"+P.k).addEventListener("change",e=>{ P.take=e.target.value||null; P.v=null; P.sel=null; P.cur=null; renderAll(); pushPresence(); });
-  $("play"+P.k).addEventListener("click",()=>{ const a=anaCache.get(P.take); if(!a) return; const [v0,v1]=view(P); const r=P.sel||(P.cur!=null?[P.cur,v1]:[v0,v1]); play(P,r[0],r[1],true); });
+  $("play"+P.k).addEventListener("click",()=>{ const a=anaCache.get(P.take); if(!a) return; const [v0,v1]=view(P); const r=P.sel&&P.sel[1]-P.sel[0]>0.03?P.sel:(P.cur!=null&&P.cur>=v0&&v1-P.cur>0.15?[P.cur,v1]:[v0,v1]); play(P,r[0],r[1]); });
   $("stop"+P.k).addEventListener("click",stopPlay);
   const zoom=(c,f)=>{ const a=anaCache.get(P.take); if(!a) return; const [v0,v1]=view(P), span=Math.min(a.dur,Math.max(0.05,(v1-v0)*f)); let s=c-span/2; s=Math.max(0,Math.min(a.dur-span,s)); P.v=[s,s+span]; drawPanel(P); pushPresence(); };
   $("zin"+P.k).addEventListener("click",()=>{ if(P.sel && P.sel[1]-P.sel[0]>0.02){ P.v=[...P.sel]; drawPanel(P); pushPresence(); } });
@@ -691,19 +691,25 @@ for(const P of panels){
   $("pA").querySelector(".ph").appendChild(s); s.addEventListener("change",()=>panels.forEach(drawPanel)); }
 
 /* ================= playback ================= */
-let ac=null, src=null, raf=0;
-function stopPlay(){ try{ src?.stop(); }catch(e){} src=null; cancelAnimationFrame(raf); panels.forEach(P=>{ if(P.ph!=null){ P.ph=null; drawPanel(P); } }); }
-function animate(P,t0,t1,startMs){ cancelAnimationFrame(raf); const step=()=>{ const t=t0+(performance.now()-startMs)/1000; if(t>=t1){ P.ph=null; drawPanel(P); return; } P.ph=t; drawPanel(P); raf=requestAnimationFrame(step); }; raf=requestAnimationFrame(step); }
-function play(P,t0,t1,local,sound=true){
-  const a=anaCache.get(P.take); if(!a) return; stopPlay();
-  if(sound){ try{ ac=ac||new (window.AudioContext||window.webkitAudioContext)(); ac.resume?.(); const R=ac.sampleRate;
-    if(!a.pb||a.pbR!==R){ a.pb=null; a.pbR=R; resample(a.s,FS,R).then(y=>{ a.pb=y; }); }
-    const y=a.pb; if(!y){ setTimeout(()=>play(P,t0,t1,local,sound),150); return; }
-    const b=ac.createBuffer(1,y.length,R); b.getChannelData(0).set(y); src=ac.createBufferSource(); src.buffer=b; src.connect(ac.destination); src.start(0,t0,Math.max(0.01,t1-t0)); }catch(e){ $("ro"+P.k).textContent="再生できませんでした。もう一度ボタンを押してください。"; } }
-  animate(P,t0,t1,performance.now());
-  if(local){ lastPlay={p:P.k,take:P.take,t0,t1,at:Date.now()}; pushPresence(); }
+const player=new Audio(); let playUrl="", playing=null, raf=0;
+function wavBlob(x){
+  const b=new ArrayBuffer(44+x.length*2), d=new DataView(b), str=(o,t)=>{ for(let i=0;i<t.length;i++) d.setUint8(o+i,t.charCodeAt(i)); };
+  str(0,"RIFF"); d.setUint32(4,36+x.length*2,true); str(8,"WAVEfmt "); d.setUint32(16,16,true); d.setUint16(20,1,true); d.setUint16(22,1,true);
+  d.setUint32(24,FS,true); d.setUint32(28,FS*2,true); d.setUint16(32,2,true); d.setUint16(34,16,true); str(36,"data"); d.setUint32(40,x.length*2,true);
+  for(let i=0;i<x.length;i++) d.setInt16(44+i*2,Math.max(-32768,Math.min(32767,Math.round(x[i]*32767))),true);
+  return new Blob([b],{type:"audio/wav"});
 }
-let lastPlay=null;
+function audioMode(t){ try{ if(navigator.audioSession) navigator.audioSession.type=t; }catch(e){} } // Safari: leave microphone mode
+function stopPlay(){ cancelAnimationFrame(raf); player.pause(); const P=playing; playing=null; if(P&&P.ph!=null){ P.ph=null; drawPanel(P); } }
+player.addEventListener("ended",stopPlay);
+function play(P,t0,t1){
+  const a=anaCache.get(P.take); if(!a) return; stopPlay(); $("recPrev").pause();
+  if(playUrl) URL.revokeObjectURL(playUrl);
+  playUrl=URL.createObjectURL(wavBlob(a.s.subarray(Math.max(0,Math.floor(t0*FS)),Math.ceil(t1*FS))));
+  player.src=playUrl; player.muted=false; player.volume=1; playing=P;
+  const step=()=>{ if(playing!==P) return; P.ph=Math.min(t1,t0+player.currentTime); drawPanel(P); raf=requestAnimationFrame(step); };
+  player.play().then(()=>{ if(playing===P) raf=requestAnimationFrame(step); }).catch(e=>{ if(e?.name==="AbortError") return; stopPlay(); $("ro"+P.k).textContent="再生できませんでした。もう一度押してください / No se pudo reproducir"; });
+}
 document.addEventListener("keydown",e=>{ if(e.code!=="Space"||/INPUT|TEXTAREA|SELECT|BUTTON/.test(document.activeElement?.tagName)) return; e.preventDefault(); const P=panels.find(p=>p.sel)||panels[0]; $("play"+P.k).click(); });
 
 /* ================= comparison ================= */
@@ -786,7 +792,7 @@ $("clist").addEventListener("click",e=>{
   const g=e.target.dataset?.go, d=e.target.dataset?.cd;
   if(d){ S.del("marks/"+d).catch(()=>{}); return; }
   if(g){ e.preventDefault(); const m=marks.find(x=>x.id===g); if(!m) return; const t=takeById(m.take); const P=panels.find(p=>p.take===m.take)||panels[t?.role==="me"?0:1];
-    P.take=m.take; const pad=Math.max(0.15,(m.t1-m.t0)); P.v=[Math.max(0,m.t0-pad),m.t1+pad]; P.sel=[m.t0,m.t1];
+    P.take=m.take; P.cur=null; const pad=Math.max(0.15,(m.t1-m.t0)); P.v=[Math.max(0,m.t0-pad),m.t1+pad]; P.sel=[m.t0,m.t1];
     analyse(m.take).then(a=>{ if(a) P.v=[P.v[0],Math.min(a.dur,P.v[1])]; renderAll(); pushPresence(); $("p"+P.k).scrollIntoView({behavior:"smooth",block:"start"}); }); }
 });
 
